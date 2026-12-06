@@ -20,7 +20,8 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * Kafka → SQL Server 적재.
  *
- * - sensor.clean    → dbo.process_shot   (shot 단위 공정 데이터)
+ * - sensor.clean    → dbo.process_shot   (shot 단위 공정 데이터, 원문 raw_payload·수집 시각 received_at 포함)
+ *                   → dbo.inspection_record (최초 검사 1회차, ADR-023)
  * - quality.anomaly → dbo.anomaly_event  (이상 이력, 에이전트가 처리할 대기 목록)
  *
  * 결측 허용(ADR-017): shot_no·inspection_result·센서 칸·serial_no 는 NULL 일 수 있다. serial_no 는 고유하지 않다.
@@ -38,21 +39,32 @@ public class QualityStoreWriter {
             INSERT INTO dbo.process_shot
                 (message_id, line_id, equipment_id, shot_no, shot_ts,
                  mold_temp, barrel_temp, injection_pressure, holding_pressure, cushion, cycle_time, motor_current,
-                 inspection_result, defect_type, invalid_sensors, serial_no, arrival_late, late_status, lot_no)
+                 inspection_result, defect_type, invalid_sensors, serial_no, arrival_late, late_status, lot_no,
+                 raw_payload, received_at)
             SELECT ?, ?, ?, ?, CAST(? AS DATETIMEOFFSET(3)),
                    ?, ?, ?, ?, ?, ?, ?,
-                   ?, ?, ?, ?, ?, ?, ?
+                   ?, ?, ?, ?, ?, ?, ?,
+                   ?, CAST(? AS DATETIMEOFFSET(3))
             WHERE NOT EXISTS (SELECT 1 FROM dbo.process_shot WHERE message_id = ?)
+            """;
+
+    /** 최초 검사(1회차) 기록. shot 저장과 따로 실행해도 같은 결과가 되게 NOT EXISTS 로 막는다 (ADR-023). */
+    private static final String INSERT_FIRST_INSPECTION = """
+            INSERT INTO dbo.inspection_record
+                (message_id, equipment_id, round_no, result, defect_type, criteria_version, inspected_at, inspector)
+            SELECT ?, ?, 1, ?, ?, ?, CAST(? AS DATETIMEOFFSET(3)), N'VISION'
+            WHERE EXISTS (SELECT 1 FROM dbo.process_shot WHERE message_id = ?)
+              AND NOT EXISTS (SELECT 1 FROM dbo.inspection_record WHERE message_id = ? AND round_no = 1)
             """;
 
     private static final String INSERT_ANOMALY = """
             INSERT INTO dbo.anomaly_event
                 (anomaly_id, line_id, equipment_id, shot_no, detected_at, rule_code, rule_name,
                  sensor_key, sensor_name, observed, baseline_mean, baseline_sigma, lower_limit, upper_limit,
-                 recent_ng_rate, message, evidence_json)
+                 recent_ng_rate, message, evidence_json, baseline_set_at)
             SELECT ?, ?, ?, ?, CAST(? AS DATETIMEOFFSET(3)), ?, ?,
                    ?, ?, ?, ?, ?, ?, ?,
-                   ?, ?, ?
+                   ?, ?, ?, CAST(? AS DATETIMEOFFSET(3))
             WHERE NOT EXISTS (SELECT 1 FROM dbo.anomaly_event WHERE anomaly_id = ?)
             """;
 
@@ -78,6 +90,18 @@ public class QualityStoreWriter {
             rows = 0;
         }
         count("shot", rows);
+        if (s.inspectionResult() != null) {
+            insertFirstInspection(s);
+        }
+    }
+
+    private void insertFirstInspection(CleanShot s) {
+        try {
+            jdbc.update(INSERT_FIRST_INSPECTION, s.messageId(), s.equipmentId(), s.inspectionResult(), s.defectType(),
+                    criteria(s.inspectionCriteria()), s.ts(), s.messageId(), s.messageId());
+        } catch (DuplicateKeyException e) {
+            // 같은 메시지가 거의 동시에 두 번 들어온 경우: 이미 1회차가 있음
+        }
     }
 
     private int insertShot(CleanShot s, Map<String, Double> v) {
@@ -88,6 +112,7 @@ public class QualityStoreWriter {
                 s.inspectionResult(), s.defectType(),
                 s.invalidSensors() == null || s.invalidSensors().isEmpty() ? null : String.join(",", s.invalidSensors()),
                 serial(s.serialNo()), s.lateArrival(), s.lateStatus(), lot(s.lotNo()),
+                s.rawPayload(), s.receivedAt(),
                 s.messageId());
     }
 
@@ -111,12 +136,20 @@ public class QualityStoreWriter {
                 a.anomalyId(), a.lineId(), a.equipmentId(), a.shotNo(), a.ts(), a.rule(), a.ruleName(),
                 a.sensor(), a.sensorName(), a.observed(), a.baselineMean(), a.baselineSigma(),
                 a.lowerLimit(), a.upperLimit(), a.recentNgRate(), a.message(),
-                objectMapper.writeValueAsString(evidence),
+                objectMapper.writeValueAsString(evidence), a.baselineSetAt(),
                 a.anomalyId());
         count("anomaly", rows);
         if (rows > 0) {
             log.info("[DB 적재] 이상 이력 저장: {} {} {}", a.equipmentId(), a.rule(), a.sensorName());
         }
+    }
+
+    /** 검사 기준 버전 칸(30자)보다 긴 값은 잘라 저장한다. 빈 문자열은 NULL 로 본다. */
+    static String criteria(String version) {
+        if (version == null || version.isBlank()) {
+            return null;
+        }
+        return version.length() <= 30 ? version : version.substring(0, 30);
     }
 
     /** lot_no 칸(40자)보다 긴 로트 번호는 잘라 저장한다. 빈 문자열은 NULL 로 본다. */

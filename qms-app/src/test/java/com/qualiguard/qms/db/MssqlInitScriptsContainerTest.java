@@ -783,6 +783,148 @@ class MssqlInitScriptsContainerTest {
         }
     }
 
+    // ── ADR-023: 시간 순서·규격 버전·검사 회차 ─────────────────────────────
+    // 다른 시험의 "최근 N shot" 에 섞이지 않도록 시험 전용 설비(IMM-T9)를 쓴다.
+
+    private static void ensureTestEquipment(Connection c) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            st.execute("""
+                    IF NOT EXISTS (SELECT 1 FROM dbo.equipment WHERE equipment_id = 'IMM-T9')
+                    BEGIN
+                        INSERT INTO dbo.equipment (equipment_id, line_id, equipment_name) VALUES ('IMM-T9', 'LINE9', N'시험 설비');
+                        INSERT INTO dbo.sensor_spec (equipment_id, sensor_key, sensor_name, unit, lsl, target, usl) VALUES
+                            ('IMM-T9', 'barrelTemp', N'실린더 온도', N'℃', 220, 230, 240),
+                            ('IMM-T9', 'motorCurrent', N'모터 전류', N'A', 40, 45, 50);
+                        INSERT INTO dbo.sensor_spec_history (equipment_id, sensor_key, spec_version, lsl, target, usl, valid_from, changed_by)
+                        SELECT equipment_id, sensor_key, 1, lsl, target, usl, '2000-01-01T00:00:00+09:00', N'SYSTEM'
+                        FROM dbo.sensor_spec WHERE equipment_id = 'IMM-T9';
+                    END
+                    """);
+        }
+    }
+
+    private static void t9Shot(Connection c, String id, Long shotNo, String ts, Double barrel, Double motor, String result)
+            throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("""
+                INSERT INTO dbo.process_shot (message_id, line_id, equipment_id, shot_no, shot_ts, barrel_temp, motor_current,
+                                              inspection_result)
+                VALUES (?, 'LINE9', 'IMM-T9', ?, CAST(? AS DATETIMEOFFSET(3)), ?, ?, ?)
+                """)) {
+            ps.setString(1, id);
+            ps.setObject(2, shotNo);
+            ps.setString(3, ts);
+            ps.setObject(4, barrel);
+            ps.setObject(5, motor);
+            ps.setString(6, result);
+            ps.executeUpdate();
+        }
+    }
+
+    @Test
+    void 추이_조회는_저장_순서가_아니라_설비_시각_순서로_최근_shot_을_고른다() throws Exception {
+        try (Connection c = connect()) {
+            ensureTestEquipment(c);
+            for (int n = 1; n <= 10; n++) {
+                t9Shot(c, "it-order-" + n, (long) n, String.format("2024-01-01T10:%02d:00+09:00", n), 230.0 + n, 45.0, "OK");
+            }
+            // shot 0 은 shot 1 보다 앞선 시각인데 가장 늦게 저장됨 (늦게 도착)
+            t9Shot(c, "it-order-0", 0L, "2024-01-01T10:00:00+09:00", 230.0, 45.0, "OK");
+            var jdbc = new JdbcTemplate(new SingleConnectionDataSource(c, true));
+            var rows = jdbc.queryForList("EXEC dbo.usp_GetSensorTrend 'IMM-T9', 'barrelTemp', 10, 5, '2024-01-01T11:00:00+09:00'");
+            assertThat(rows).hasSize(2);
+            // 저장 순서(shot_id)였다면 최근 10개에 늦게 온 shot 0 이 들고 shot 1 이 빠진다
+            assertThat(((Number) rows.get(0).get("from_shot_no")).longValue()).isEqualTo(1L);
+            assertThat(((Number) rows.get(0).get("to_shot_no")).longValue()).isEqualTo(5L);
+            assertThat(((Number) rows.get(1).get("from_shot_no")).longValue()).isEqualTo(6L);
+            assertThat(((Number) rows.get(0).get("spec_version")).intValue()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void 규격을_바꾸면_버전이_쌓이고_지난_시점_조회는_그때_규격으로_판정한다() throws Exception {
+        try (Connection c = connect()) {
+            ensureTestEquipment(c);
+            var jdbc = new JdbcTemplate(new SingleConnectionDataSource(c, true));
+            jdbc.queryForList("EXEC dbo.usp_ChangeSensorSpec 'IMM-T9', 'motorCurrent', 42, 45, 48, N'시험', N'규격 강화', '2024-06-01T00:00:00+09:00'");
+            jdbc.queryForList("EXEC dbo.usp_ChangeSensorSpec 'IMM-T9', 'motorCurrent', 40, 45, 50, N'시험', N'원래대로', '2024-06-02T00:00:00+09:00'");
+            assertThatThrownBy(() -> jdbc.queryForList(
+                    "EXEC dbo.usp_ChangeSensorSpec 'IMM-T9', 'motorCurrent', 40, 45, 50, N'시험', NULL, '2024-05-01T00:00:00+09:00'"))
+                    .hasMessageContaining("적용 시작 시각");
+            for (int n = 1; n <= 3; n++) {   // 41 A: 2번 규격(42~48)에서는 이탈, 1·3번(40~50)에서는 정상
+                t9Shot(c, "it-spec-" + n, (long) (100 + n), String.format("2024-06-01T10:0%d:00+09:00", n), 230.0, 41.0, "OK");
+            }
+            var then = jdbc.queryForList("EXEC dbo.usp_GetSpcSummary 'IMM-T9', 3, '2024-06-01T12:00:00+09:00'").stream()
+                    .filter(r -> "motorCurrent".equals(r.get("sensor_key"))).findFirst().orElseThrow();
+            assertThat(((Number) then.get("spec_version")).intValue()).isEqualTo(2);
+            assertThat(((Number) then.get("lsl")).doubleValue()).isEqualTo(42.0);
+            assertThat(((Number) then.get("out_of_spec_shots")).intValue()).isEqualTo(3);
+            // 지금 규격(3번)으로 같은 shot 을 보면: 표시 규격은 3번이지만 이탈 판정은 shot 시각 규격(2번) 그대로
+            var now = jdbc.queryForList("EXEC dbo.usp_GetSpcSummary 'IMM-T9', 3, NULL").stream()
+                    .filter(r -> "motorCurrent".equals(r.get("sensor_key"))).findFirst().orElseThrow();
+            assertThat(((Number) now.get("spec_version")).intValue()).isEqualTo(3);
+            assertThat(((Number) now.get("lsl")).doubleValue()).isEqualTo(40.0);
+            assertThat(count(c, "SELECT COUNT(*) FROM dbo.sensor_spec_history WHERE equipment_id = 'IMM-T9' AND sensor_key = 'motorCurrent' AND valid_to IS NULL"))
+                    .isEqualTo(1);
+            assertThat(count(c, "SELECT CAST(lsl AS INT) FROM dbo.sensor_spec WHERE equipment_id = 'IMM-T9' AND sensor_key = 'motorCurrent'"))
+                    .isEqualTo(40);
+        }
+    }
+
+    @Test
+    void 재검사는_다음_회차로_쌓이고_불량_수는_제품_단위로_최초와_최종을_나눠_센다() throws Exception {
+        try (Connection c = connect()) {
+            ensureTestEquipment(c);
+            String ts = "2099-01-01T10:00:00+09:00";   // 이 설비의 가장 최근 shot
+            t9Shot(c, "it-insp-1", 900L, ts, 230.0, 45.0, "NG");
+            try (Statement st = c.createStatement()) {
+                st.execute("INSERT INTO dbo.inspection_record (message_id, equipment_id, round_no, result, defect_type, inspected_at, inspector) "
+                        + "VALUES ('it-insp-1', 'IMM-T9', 1, 'NG', 'DIMENSION', '" + ts + "', N'VISION')");
+            }
+            var jdbc = new JdbcTemplate(new SingleConnectionDataSource(c, true));
+            var r2 = jdbc.queryForList("EXEC dbo.usp_RecordReinspection 'it-insp-1', 'NG', 'DIMENSION', 'INSP-1', N'품질팀', NULL").get(0);
+            var r3 = jdbc.queryForList("EXEC dbo.usp_RecordReinspection 'it-insp-1', 'OK', 'DIMENSION', 'INSP-2', N'품질팀', N'게이지 재측정'").get(0);
+            assertThat(((Number) r2.get("inspections")).intValue()).isEqualTo(2);
+            assertThat(((Number) r3.get("inspections")).intValue()).isEqualTo(3);
+            assertThat(r3.get("first_result")).isEqualTo("NG");
+            assertThat(r3.get("final_result")).isEqualTo("OK");
+            assertThat(r3.get("final_defect_type")).isNull();            // OK 판정이면 불량 유형을 지운다
+            assertThat(r3.get("final_criteria_version")).isEqualTo("INSP-2");
+
+            var w = jdbc.queryForList("EXEC dbo.usp_GetDefectSummary 'IMM-T9', 1, 1, NULL").get(0);
+            assertThat(((Number) w.get("shots")).intValue()).isEqualTo(1);          // 검사 3번이어도 제품은 1개
+            assertThat(((Number) w.get("ng_count")).intValue()).isEqualTo(1);       // 최초 검사 기준
+            assertThat(((Number) w.get("final_ng_count")).intValue()).isEqualTo(0); // 재검사 반영 최종
+            assertThat(((Number) w.get("reinspected")).intValue()).isEqualTo(1);
+            assertThatThrownBy(() -> jdbc.queryForList("EXEC dbo.usp_RecordReinspection 'no-such', 'OK', NULL, NULL, N'품질팀', NULL"))
+                    .hasMessageContaining("찾을 수 없습니다");
+        }
+    }
+
+    @Test
+    void 원문과_수집_시각_칸이_있고_원문은_JSON_만_받는다() throws Exception {
+        try (Connection c = connect()) {
+            ensureTestEquipment(c);
+            try (Statement st = c.createStatement()) {
+                st.execute("""
+                        INSERT INTO dbo.process_shot (message_id, line_id, equipment_id, shot_no, shot_ts, received_at, raw_payload)
+                        VALUES ('it-raw-1', 'LINE9', 'IMM-T9', 1, '2024-03-01T10:00:00+09:00', '2024-03-01T01:00:00.250Z',
+                                N'{"messageId":"it-raw-1","sensors":{"barrelTemp":{"value":999}}}')
+                        """);
+            }
+            var jdbc = new JdbcTemplate(new SingleConnectionDataSource(c, true));
+            var row = jdbc.queryForList("EXEC dbo.usp_GetShotRaw 'IMM-T9', 1").stream()
+                    .filter(r -> "it-raw-1".equals(r.get("message_id"))).findFirst().orElseThrow();
+            assertThat(((Number) row.get("collect_delay_ms")).intValue()).isEqualTo(250);
+            assertThat((String) row.get("raw_payload")).contains("999");
+            assertThatThrownBy(() -> {
+                try (Statement st = c.createStatement()) {
+                    st.execute("INSERT INTO dbo.process_shot (message_id, line_id, equipment_id, shot_ts, raw_payload) "
+                            + "VALUES ('it-raw-2', 'LINE9', 'IMM-T9', '2024-03-01T10:01:00+09:00', N'not json')");
+                }
+            }).hasMessageContaining("ck_process_shot_raw_json");
+        }
+    }
+
     private static int count(Connection c, String sql) throws SQLException {
         try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(sql)) {
             rs.next();

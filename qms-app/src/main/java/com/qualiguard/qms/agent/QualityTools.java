@@ -86,7 +86,9 @@ public class QualityTools {
     public List<Map<String, Object>> getSpcSummary(
             @ToolParam(description = "설비 ID") String equipmentId,
             @ToolParam(description = "최근 몇 shot (권장 50)") Integer lastShots) {
-        return call("getSpcSummary", "EXEC dbo.usp_GetSpcSummary ?, ?, ?", equipmentId, orDefault(lastShots, 50), asOf);
+        Object[] args = {equipmentId, orDefault(lastShots, 50), asOf};
+        return callTraced("getSpcSummary" + argsText(args), QualityTools::compactSpc,
+                "EXEC dbo.usp_GetSpcSummary ?, ?, ?", args);
     }
 
     @Tool(description = "설비의 최근 N shot 을 구간별로 나눠 불량률과 불량 유형별 건수(SHORT_SHOT 미성형, FLASH 버, DIMENSION 치수, WARPAGE 휨)를 조회한다. "
@@ -95,8 +97,9 @@ public class QualityTools {
             @ToolParam(description = "설비 ID") String equipmentId,
             @ToolParam(description = "최근 몇 shot (권장 300)") Integer lastShots,
             @ToolParam(description = "구간 크기 (권장 50)") Integer windowSize) {
-        return call("getDefectSummary", "EXEC dbo.usp_GetDefectSummary ?, ?, ?, ?",
-                equipmentId, orDefault(lastShots, 300), orDefault(windowSize, 50), asOf);
+        Object[] args = {equipmentId, orDefault(lastShots, 300), orDefault(windowSize, 50), asOf};
+        return callTraced("getDefectSummary" + argsText(args), QualityTools::compactDefects,
+                "EXEC dbo.usp_GetDefectSummary ?, ?, ?, ?", args);
     }
 
     @Tool(description = "승인된 과거 부적합(NCR) 사례 중 관련 센서·불량 유형·설비가 비슷한 사례를 찾는다. "
@@ -172,9 +175,35 @@ public class QualityTools {
     static final int MAX_TREND_BUCKETS = 15;
     /** 유사 사례의 긴 글(현상·근거·조치)은 앞부분만 준다. */
     static final int MAX_CASE_TEXT = 180;
-    private static final List<String> SPEC_KEYS = List.of("lsl", "target", "usl", "unit");
+    private static final List<String> SPEC_KEYS = List.of("lsl", "target", "usl", "unit", "spec_version");
     private static final List<String> CASE_TEXT_KEYS = List.of("phenomenon", "evidence", "action_taken");
     private static final List<String> CASE_DROP_KEYS = List.of("sensor_match", "defect_match", "same_equipment");
+
+    /** 공정 능력 요약: 구간 안에서 규격 버전이 바뀌지 않았으면(대부분) spec_changed_in_window 를 뺀다 (ADR-023). */
+    static List<Map<String, Object>> compactSpc(List<Map<String, Object>> rows) {
+        return dropWhenAllZero(rows, List.of("spec_changed_in_window"), "spec_changed_in_window");
+    }
+
+    /** 불량 요약: 재검사가 한 건도 없으면 최종 판정 칸(final_ng_count·reinspected)은 최초 검사와 같으므로 뺀다 (ADR-023). */
+    static List<Map<String, Object>> compactDefects(List<Map<String, Object>> rows) {
+        return dropWhenAllZero(rows, List.of("final_ng_count", "reinspected"), "reinspected");
+    }
+
+    private static List<Map<String, Object>> dropWhenAllZero(List<Map<String, Object>> rows, List<String> keys,
+            String flag) {
+        boolean any = rows.stream().map(r -> r.get(flag))
+                .anyMatch(v -> v instanceof Number n && n.doubleValue() != 0);
+        if (any) {
+            return rows;
+        }
+        List<Map<String, Object>> out = new ArrayList<>(rows.size());
+        for (Map<String, Object> row : rows) {
+            Map<String, Object> r = new LinkedHashMap<>(row);
+            keys.forEach(r::remove);
+            out.add(r);
+        }
+        return out;
+    }
 
     /** 추이: 모든 행에 반복되는 규격(lsl/target/usl/unit)은 첫 행에만, 시작 시각(from_ts)은 첫 행·마지막 행에만 둔다. */
     static List<Map<String, Object>> compactTrend(List<Map<String, Object>> rows) {

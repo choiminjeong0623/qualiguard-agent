@@ -1,5 +1,6 @@
 package com.qualiguard.qms.quality.stream;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -119,9 +120,12 @@ public class SpcProcessor implements Processor<String, String, String, String> {
             shadowMewma(equipmentId, t.shotNo(), state, result);
         }
 
+        // 원문(rawPayload)과 수집 시각(receivedAt = 브리지가 Kafka 에 넣은 시각)을 함께 넘겨 DB 에 남긴다 (ADR-023)
         CleanShot clean = new CleanShot(t.messageId(), t.lineId(), equipmentId, t.shotNo(), t.ts(),
                 result.cleanValues(), result.invalidSensors(), inspected ? (ng ? "NG" : "OK") : null, defectType,
-                t.serialNo(), result.late(), result.lateStatus(), t.lotNo());
+                t.serialNo(), result.late(), result.lateStatus(), t.lotNo(),
+                record.value(), Instant.ofEpochMilli(record.timestamp()).toString(),
+                inspected ? t.inspection().criteriaVersion() : null);
         context.forward(new Record<>(equipmentId, CLEAN + objectMapper.writeValueAsString(clean), record.timestamp()));
 
         for (Anomaly anomaly : result.anomalies()) {
