@@ -129,6 +129,7 @@ public class SpcEngine {
                     ss.mean = ss.sum / ss.n;
                     double var = (ss.sumSq - ss.n * ss.mean * ss.mean) / (ss.n - 1);
                     ss.sigma = Math.max(Math.sqrt(Math.max(var, 0)), 1e-6);
+                    ss.baselineSetAtMillis = tsMillis;
                     ss.ready = true;
                 }
                 continue;
@@ -308,6 +309,7 @@ public class SpcEngine {
             }
             if (s.inspectedCount == BASELINE_SHOTS) {
                 s.baselineNgRate = (double) s.baselineNg / BASELINE_SHOTS;
+                s.ngBaselineSetAtMillis = epochMillis(shot.ts());
             }
         } else {
             s.inspectedCount++;
@@ -385,7 +387,11 @@ public class SpcEngine {
                 ss == null ? List.of() : ss.recent.stream().map(SpcEngine::round).toList(),
                 zScores(s), round(recentNgRate(s)), defectCounts(s),
                 (late ? "[늦게 도착한 shot 재판정] " : "") + describe(shot.equipmentId(), p, sensorName, unit),
-                shotNoEstimated, late);
+                shotNoEstimated, late, isoOrNull(ss == null ? s.ngBaselineSetAtMillis : ss.baselineSetAtMillis));
+    }
+
+    private static String isoOrNull(Long epochMillis) {
+        return epochMillis == null ? null : java.time.Instant.ofEpochMilli(epochMillis).toString();
     }
 
     /** 모든 센서의 최근 5 shot 평균이 기준 평균에서 몇 σ(평균의 표준오차 기준) 떨어져 있는지. */

@@ -40,8 +40,16 @@ public record TelemetryMessage(
     public record SensorValue(Double value, String unit) {
     }
 
-    /** 검사 결과가 있으면 result 는 OK/NG 여야 한다. 검사 결과가 아예 없으면 inspection 자체가 null. */
-    public record Inspection(@Pattern(regexp = "OK|NG") String result, String defectType) {
+    /**
+     * 검사 결과가 있으면 result 는 OK/NG 여야 한다. 검사 결과가 아예 없으면 inspection 자체가 null.
+     * criteriaVersion 은 검사기가 판정에 쓴 검사 기준 버전 (예: INSP-1). 없으면 null (ADR-023).
+     */
+    public record Inspection(@Pattern(regexp = "OK|NG") String result, String defectType, String criteriaVersion) {
+
+        /** 기준 버전 없이 만든다 (예전 메시지 형식). */
+        public Inspection(String result, String defectType) {
+            this(result, defectType, null);
+        }
     }
 
     /** sensors 가 null 이어도 안전하게 쓰도록 빈 맵으로 바꿔 준다. */

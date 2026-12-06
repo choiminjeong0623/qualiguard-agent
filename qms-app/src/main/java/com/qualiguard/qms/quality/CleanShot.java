@@ -13,10 +13,22 @@ import java.util.Map;
  *   OUT_OF_WINDOW — 더 늦어서 순서와 무관한 규칙(개별값·불량률)만 판정
  * 늦지 않은 shot 은 null.
  * lotNo 는 생산 로트 번호 (없으면 null). NCR 영향 범위(affected_lots)를 채우는 데 쓴다 (로드맵 P2).
+ * rawPayload 는 설비가 보낸 메시지 원문 그대로다. values 는 판정용 정제값이고, 범위를 벗어난 값도 원문에는 남는다 (ADR-023).
+ * receivedAt 은 브리지가 메시지를 받아 Kafka 에 넣은 시각(수집 시각)이다. ts 는 설비가 찍은 작업 시각이다.
+ * inspectionCriteria 는 검사기가 OK/NG 를 판정할 때 쓴 검사 기준 버전이다 (메시지에 없으면 null).
  */
 public record CleanShot(String messageId, String lineId, String equipmentId, Long shotNo, String ts,
         Map<String, Double> values, List<String> invalidSensors, String inspectionResult, String defectType,
-        String serialNo, boolean lateArrival, String lateStatus, String lotNo) {
+        String serialNo, boolean lateArrival, String lateStatus, String lotNo,
+        String rawPayload, String receivedAt, String inspectionCriteria) {
+
+    /** 원문·수집 시각 없이 만든다 (시험·예전 메시지). */
+    public CleanShot(String messageId, String lineId, String equipmentId, Long shotNo, String ts,
+            Map<String, Double> values, List<String> invalidSensors, String inspectionResult, String defectType,
+            String serialNo, boolean lateArrival, String lateStatus, String lotNo) {
+        this(messageId, lineId, equipmentId, shotNo, ts, values, invalidSensors, inspectionResult, defectType,
+                serialNo, lateArrival, lateStatus, lotNo, null, null, null);
+    }
 
     /** 로트 번호 없이 만든다 (시험·예전 메시지). */
     public CleanShot(String messageId, String lineId, String equipmentId, Long shotNo, String ts,

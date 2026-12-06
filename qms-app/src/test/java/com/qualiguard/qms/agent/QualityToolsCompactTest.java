@@ -93,4 +93,35 @@ class QualityToolsCompactTest {
         assertTrue(observed.values().stream().anyMatch(v -> v.compareTo(new java.math.BigDecimal("225")) == 0), "첫 행의 규격은 남음");
         assertTrue(observed.values().stream().anyMatch(v -> v.compareTo(new java.math.BigDecimal("222.1")) == 0));
     }
+
+    @Test
+    void 재검사가_없으면_최종_판정_칸을_빼고_있으면_남긴다() {
+        Map<String, Object> w = new LinkedHashMap<>();
+        w.put("window_no", 1);
+        w.put("ng_count", 3);
+        w.put("final_ng_count", 3);
+        w.put("reinspected", 0);
+        var none = QualityTools.compactDefects(List.of(w));
+        assertFalse(none.get(0).containsKey("final_ng_count"));
+        assertFalse(none.get(0).containsKey("reinspected"));
+        assertEquals(3, none.get(0).get("ng_count"));
+
+        Map<String, Object> r = new LinkedHashMap<>(w);
+        r.put("final_ng_count", 2);
+        r.put("reinspected", 1);
+        var some = QualityTools.compactDefects(List.of(w, r));
+        assertTrue(some.get(0).containsKey("final_ng_count"));
+        assertEquals(1, some.get(1).get("reinspected"));
+    }
+
+    @Test
+    void 구간_안에_규격_버전이_바뀌지_않았으면_표시를_뺀다() {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("sensor_key", "barrelTemp");
+        row.put("spec_version", 1);
+        row.put("spec_changed_in_window", 0);
+        var out = QualityTools.compactSpc(List.of(row));
+        assertFalse(out.get(0).containsKey("spec_changed_in_window"));
+        assertEquals(1, out.get(0).get("spec_version"));
+    }
 }

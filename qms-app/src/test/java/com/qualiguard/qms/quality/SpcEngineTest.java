@@ -388,4 +388,25 @@ class SpcEngineTest {
         engine.process(s, timed(normal(), 500, 10, "r-1"));
         assertFalse(engine.process(s, timed(normal(), 1, 11, "r-2")).late());
     }
+
+    @Test
+    void 경보에는_기준선을_정한_shot_의_시각이_남는다() {
+        EquipmentState s = new EquipmentState();
+        java.time.Instant t0 = java.time.Instant.parse("2026-11-17T00:00:00Z");
+        Anomaly found = null;
+        for (int i = 0; i < 101 && found == null; i++) {
+            Map<String, Double> v = new LinkedHashMap<>();
+            NOMINAL.forEach((k, p) -> v.put(k, p[0] + rng.nextGaussian() * p[1]));
+            if (i == 100) {
+                v.put("injectionPressure", 1450.0);                     // 기준선이 정해진 뒤 튀는 값
+            }
+            seq++;
+            Shot sh = new Shot("m-" + seq, "LINE1", "IMM-T", seq, t0.plusSeconds(30L * i).toString(), v, false, null);
+            found = engine.process(s, sh).anomalies().stream()
+                    .filter(a -> a.sensor().equals("injectionPressure")).findFirst().orElse(null);
+        }
+        assertTrue(found != null, "튀는 값 경보가 나야 함");
+        // 기준 구간 100번째 shot(i = 99)의 시각 (ADR-023)
+        assertEquals(t0.plusSeconds(30L * 99).toString(), found.baselineSetAt());
+    }
 }

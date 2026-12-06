@@ -8,6 +8,9 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.never;
+import static org.mockito.ArgumentMatchers.contains;
 
 import java.util.List;
 import java.util.Map;
@@ -50,7 +53,7 @@ class QualityStoreWriterTest {
         ArgumentCaptor<Object[]> args = ArgumentCaptor.forClass(Object[].class);
         verify(jdbc).update(anyString(), args.capture());
         Object[] a = args.getValue();
-        assertEquals(20, a.length);
+        assertEquals(22, a.length);
         assertNull(a[3]);                         // shot_no
         assertNull(a[12]);                        // inspection_result
         assertNull(a[15]);                        // serial_no
@@ -67,8 +70,8 @@ class QualityStoreWriterTest {
                 "L261117-IMM-01-01"));
         writer.onCleanShot(withLot);
         ArgumentCaptor<Object[]> args = ArgumentCaptor.forClass(Object[].class);
-        verify(jdbc).update(anyString(), args.capture());
-        assertEquals("L261117-IMM-01-01", args.getValue()[18]);
+        verify(jdbc, times(2)).update(anyString(), args.capture());   // shot + 최초 검사(ADR-023)
+        assertEquals("L261117-IMM-01-01", args.getAllValues().get(0)[18]);
         assertNull(QualityStoreWriter.lot("  "));
         assertEquals(40, QualityStoreWriter.lot("L".repeat(50)).length());
     }
@@ -97,4 +100,30 @@ class QualityStoreWriterTest {
         assertEquals("TMP-1", QualityStoreWriter.serial("TMP-1"));
     }
 
+
+    @Test
+    void 원문과_수집_시각을_함께_저장하고_검사_결과는_1회차로_남긴다() {
+        when(jdbc.update(anyString(), any(Object[].class))).thenReturn(1);
+        String raw = "{\"messageId\":\"m-raw\",\"sensors\":{\"barrelTemp\":{\"value\":999.0}}}";
+        writer.onCleanShot(json.writeValueAsString(new CleanShot("m-raw", "LINE1", "IMM-01", 7L,
+                "2026-11-17T09:00:00.000+09:00", Map.of("moldTemp", 60.0), List.of("barrelTemp"), "NG", "SHORT_SHOT",
+                null, false, null, null, raw, "2026-11-17T00:00:00.120Z", "INSP-2")));
+        ArgumentCaptor<Object[]> shot = ArgumentCaptor.forClass(Object[].class);
+        verify(jdbc).update(contains("INSERT INTO dbo.process_shot"), shot.capture());
+        assertEquals(raw, shot.getValue()[19]);                         // 범위 밖 값(999)도 원문에는 남는다
+        assertEquals("2026-11-17T00:00:00.120Z", shot.getValue()[20]);  // 수집 시각
+        ArgumentCaptor<Object[]> insp = ArgumentCaptor.forClass(Object[].class);
+        verify(jdbc).update(contains("INSERT INTO dbo.inspection_record"), insp.capture());
+        assertEquals("NG", insp.getValue()[2]);
+        assertEquals("INSP-2", insp.getValue()[4]);                     // 검사 기준 버전
+    }
+
+    @Test
+    void 검사_결과가_없으면_검사_기록을_만들지_않는다() {
+        when(jdbc.update(anyString(), any(Object[].class))).thenReturn(1);
+        writer.onCleanShot(cleanShot("m-noinsp"));
+        verify(jdbc, never()).update(contains("inspection_record"), any(Object[].class));
+        assertNull(QualityStoreWriter.criteria(" "));
+        assertEquals(30, QualityStoreWriter.criteria("V".repeat(40)).length());
+    }
 }

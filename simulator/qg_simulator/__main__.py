@@ -78,6 +78,10 @@ def lot_no(equipment_id: str, shot_no: int, day: date, lot_size: int = LOT_SIZE)
     return f"L{day:%y%m%d}-{equipment_id}-{seq:02d}"
 
 
+# 검사기가 쓰는 검사 기준 버전 (시뮬레이터는 한 가지 기준만 쓴다)
+INSPECTION_CRITERIA = "INSP-1"
+
+
 def build_payload(m: Machine, values: dict, defect: str | None, serial_no: str | None = None,
                   now: datetime | None = None, lot_day: date | None = None,
                   lot_size: int = LOT_SIZE) -> dict:
@@ -92,7 +96,9 @@ def build_payload(m: Machine, values: dict, defect: str | None, serial_no: str |
         "lotNo": lot_no(m.equipment_id, m.shot_no, lot_day or now.date(), lot_size),
         "ts": now.isoformat(timespec="milliseconds"),
         "sensors": {k: {"value": v, "unit": SENSORS[k][1]} for k, v in values.items()},
-        "inspection": {"result": "NG" if defect else "OK", "defectType": defect},
+        # criteriaVersion: 검사기가 OK/NG 를 판정한 검사 기준 버전 (ADR-023). 기준이 바뀌면 이 값도 바뀐다
+        "inspection": {"result": "NG" if defect else "OK", "defectType": defect,
+                       "criteriaVersion": INSPECTION_CRITERIA},
     }
 
 

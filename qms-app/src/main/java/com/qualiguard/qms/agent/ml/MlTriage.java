@@ -271,7 +271,7 @@ public final class MlTriage {
                 WHERE p.equipment_id = ? AND p.shot_no BETWEEN 1 AND ?
                   AND p.shot_ts <= CAST(? AS DATETIMEOFFSET(3))
                   AND (r.ts IS NULL OR p.shot_ts >= r.ts)
-                ORDER BY p.shot_id
+                ORDER BY p.shot_ts, p.shot_id
                 """, rs -> {
             Double[] v = new Double[CauseFeatures.SENSORS.size()];
             for (int j = 0; j < v.length; j++) {
