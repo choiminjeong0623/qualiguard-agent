@@ -2,6 +2,7 @@ package com.qualiguard.qms.agent.action;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -25,7 +26,7 @@ public class ActionStore {
     public int insert(int analysisId, String equipmentId, String causeCode, ActionCatalog.Action a,
             ActionPolicy.Decision d, int attempt, Integer parentActionId, Integer confidence, boolean verified) {
         boolean auto = d.mode() == ActionPolicy.Mode.AUTO;
-        return jdbc.queryForObject("""
+        Integer id = jdbc.queryForObject("""
                 INSERT INTO dbo.agent_action (analysis_id, equipment_id, cause_code, action_code, risk, mode, reasons,
                                               status, attempt, parent_action_id, decided_by, confidence, verified)
                 OUTPUT INSERTED.action_id
@@ -33,6 +34,7 @@ public class ActionStore {
                 """, Integer.class, analysisId, equipmentId, causeCode, a.code(), a.risk().name(), d.mode().name(),
                 String.join(" / ", d.reasons()), auto ? "EXECUTED" : "WAITING_APPROVAL", attempt, parentActionId,
                 auto ? "AGENT" : null, confidence, verified);
+        return Objects.requireNonNull(id, "agent_action 저장 결과에 action_id 가 없습니다");
     }
 
     /**
@@ -82,15 +84,17 @@ public class ActionStore {
     }
 
     public boolean isWaiting(int actionId) {
-        return jdbc.queryForObject("SELECT COUNT(*) FROM dbo.agent_action WHERE action_id = ? AND status = 'WAITING_APPROVAL'",
-                Integer.class, actionId) == 1;
+        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM dbo.agent_action WHERE action_id = ? AND status = 'WAITING_APPROVAL'",
+                Integer.class, actionId);
+        return n != null && n == 1;
     }
 
     public int autoCountLast24h(String equipmentId) {
-        return jdbc.queryForObject("""
+        Integer n = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM dbo.agent_action
                 WHERE equipment_id = ? AND mode = 'AUTO' AND created_at >= DATEADD(HOUR, -24, SYSDATETIMEOFFSET())
                 """, Integer.class, equipmentId);
+        return n == null ? 0 : n;
     }
 
     /** 이 분석이 "효과 없음" 때문에 다시 한 분석이면, 그 원인이 된 앞 조치. */

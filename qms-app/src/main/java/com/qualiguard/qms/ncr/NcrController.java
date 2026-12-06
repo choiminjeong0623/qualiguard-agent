@@ -2,9 +2,11 @@ package com.qualiguard.qms.ncr;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -53,7 +55,8 @@ public class NcrController {
     @GetMapping("/me")
     public Map<String, Object> me(Authentication auth) {
         String role = auth.getPrincipal() instanceof AppUser u ? u.getRole()
-                : auth.getAuthorities().stream().map(a -> a.getAuthority().replace("ROLE_", "")).findFirst().orElse("");
+                : auth.getAuthorities().stream().map(GrantedAuthority::getAuthority).filter(Objects::nonNull)
+                        .map(a -> a.replace("ROLE_", "")).findFirst().orElse("");
         return Map.of("username", auth.getName(), "displayName", actor(auth), "role", role);
     }
 
