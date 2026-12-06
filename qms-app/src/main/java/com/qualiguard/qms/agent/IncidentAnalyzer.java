@@ -7,6 +7,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -529,7 +530,9 @@ public class IncidentAnalyzer {
                                 mergeLots(before, lots), ncrId);
                     }
                 } else {
-                    int seq = jdbc.queryForObject("SELECT NEXT VALUE FOR dbo.seq_ncr_draft", Integer.class);
+                    int seq = Objects.requireNonNull(
+                            jdbc.queryForObject("SELECT NEXT VALUE FOR dbo.seq_ncr_draft", Integer.class),
+                            "seq_ncr_draft 가 값을 돌려주지 않았습니다");
                     ncrNo = String.format("AI-%d-%04d", Year.now().getValue(), seq);
                     ncrId = jdbc.queryForObject("""
                             INSERT INTO dbo.ncr (ncr_no, equipment_id, anomaly_id, defect_type, related_sensors, title,
