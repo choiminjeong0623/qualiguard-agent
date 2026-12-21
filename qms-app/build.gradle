@@ -78,7 +78,7 @@ tasks.named('bootRun') {
 // Spring AI 버전 관리 (Spring Boot 4 기반 2.0 계열)
 dependencyManagement {
 	imports {
-		mavenBom 'org.springframework.ai:spring-ai-bom:2.1.0'
+		mavenBom 'org.springframework.ai:spring-ai-bom:2.1.1'
 	}
 }
 
